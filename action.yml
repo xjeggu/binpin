@@ -1,0 +1,160 @@
+name: binpin
+description: Find unverified curl, wget and ADD downloads in Dockerfiles, shell scripts and GitHub Actions workflows.
+inputs:
+  paths:
+    description: Paths to scan, one per line. Defaults to the repository root.
+    required: false
+    default: '.'
+  ignore:
+    description: Glob patterns to ignore, one per line.
+    required: false
+    default: ''
+  mode:
+    description: '"check" reports findings and fails; "pin-dry-run" prints the rewrite diff without changing files.'
+    required: false
+    default: 'check'
+runs:
+  using: composite
+  steps:
+    - name: Check Node.js version
+      id: node
+      shell: bash
+      run: |
+        if ! command -v node >/dev/null 2>&1; then
+          echo "needs_node=true" >> "$GITHUB_OUTPUT"
+        elif node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)'; then
+          echo "needs_node=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "needs_node=true" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Set up Node.js 20
+      if: steps.node.outputs.needs_node == 'true'
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20'
+    - name: Run binpin
+      shell: bash
+      env:
+        BINPIN_PATHS: ${{ inputs.paths }}
+        BINPIN_IGNORE: ${{ inputs.ignore }}
+        BINPIN_MODE: ${{ inputs.mode }}
+      run: |
+        # binpin-action-start
+        set -euo pipefail
+
+        mode="${BINPIN_MODE:-check}"
+        if [ "$mode" != "check" ] && [ "$mode" != "pin-dry-run" ]; then
+          echo "::error::binpin: unknown mode: $mode (expected check or pin-dry-run)"
+          exit 2
+        fi
+
+        args=()
+        paths_input="${BINPIN_PATHS:-.}"
+        if [ -z "${paths_input//[[:space:]]/}" ]; then
+          paths_input="."
+        fi
+        while IFS= read -r line || [ -n "$line" ]; do
+          line="${line#"${line%%[![:space:]]*}"}"
+          line="${line%"${line##*[![:space:]]}"}"
+          if [ -n "$line" ]; then
+            args+=("$line")
+          fi
+        done <<< "$paths_input"
+
+        ignore_input="${BINPIN_IGNORE:-}"
+        if [ -n "${ignore_input//[[:space:]]/}" ]; then
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            if [ -n "$line" ]; then
+              args+=(--ignore "$line")
+            fi
+          done <<< "$ignore_input"
+        fi
+
+        if [ "$mode" = "pin-dry-run" ]; then
+          diff_file="$(mktemp)"
+          trap 'rm -f "$diff_file"' EXIT
+          node "$GITHUB_ACTION_PATH/src/cli.js" pin "${args[@]}" --dry-run > "$diff_file"
+          cat "$diff_file"
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "## binpin pin (dry run)"
+              echo
+              if [ -s "$diff_file" ]; then
+                echo '~~~diff'
+                cat "$diff_file"
+                echo '~~~'
+              else
+                echo "No changes."
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit 0
+        fi
+
+        json_file="$(mktemp)"
+        trap 'rm -f "$json_file"' EXIT
+        set +e
+        node "$GITHUB_ACTION_PATH/src/cli.js" check "${args[@]}" --json > "$json_file"
+        code=$?
+        set -e
+        if [ "$code" -eq 2 ]; then
+          exit 2
+        fi
+
+        BINPIN_JSON_FILE="$json_file" node --input-type=module <<'NODE'
+        import fs from 'node:fs';
+
+        const escapeData = (value) => String(value)
+          .replace(/%/g, '%25')
+          .replace(/\r/g, '%0D')
+          .replace(/\n/g, '%0A');
+        const escapeProperty = (value) => escapeData(value)
+          .replace(/:/g, '%3A')
+          .replace(/,/g, '%2C');
+        const cell = (value) => String(value ?? '')
+          .replace(/\|/g, '\\|')
+          .replace(/\r?\n/g, ' ');
+        const codeCell = (value) => `\`${cell(value).replace(/`/g, "'")}\``;
+
+        const jsonFile = process.env.BINPIN_JSON_FILE;
+        const summaryFile = process.env.GITHUB_STEP_SUMMARY;
+        const raw = fs.readFileSync(jsonFile, 'utf8').trim();
+
+        let findings;
+        try {
+          const parsed = raw ? JSON.parse(raw) : [];
+          if (!Array.isArray(parsed)) throw new Error('JSON output is not an array');
+          findings = parsed;
+        } catch (error) {
+          process.stdout.write(`::error::binpin could not parse check output: ${escapeData(error.message)}\n`);
+          process.exit(1);
+        }
+
+        for (const finding of findings) {
+          const file = escapeProperty(finding.file ?? '');
+          const line = Number(finding.line) || 1;
+          const message = `${finding.kind}: ${finding.url}`;
+          process.stdout.write(`::error file=${file},line=${line}::${escapeData(message)}\n`);
+        }
+
+        if (summaryFile) {
+          const lines = ['## binpin', ''];
+          if (findings.length === 0) {
+            lines.push('No unverified downloads found.');
+          } else {
+            const noun = findings.length === 1 ? 'download' : 'downloads';
+            lines.push(`Found ${findings.length} unverified ${noun}.`, '');
+            lines.push('| File | Line | Kind | URL |', '| --- | ---: | --- | --- |');
+            for (const finding of findings) {
+              const line = Number(finding.line) || 0;
+              lines.push(`| ${codeCell(finding.file)} | ${line} | ${cell(finding.kind)} | ${codeCell(finding.url)} |`);
+            }
+          }
+          fs.appendFileSync(summaryFile, `${lines.join('\n')}\n`);
+        }
+        NODE
+
+        exit "$code"
+        # binpin-action-end

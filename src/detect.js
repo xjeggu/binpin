@@ -3,8 +3,9 @@
  */
 import { expandVars, parseAssignment } from './vars.js';
 import {
-  joinBackslashLines,
+  buildLogicalLines,
   makeLineAt,
+  splitSourceLines,
   tokenize,
   splitSegments,
   stripShellComment,
@@ -12,7 +13,7 @@ import {
 
 const SHELL_COMMANDS = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh']);
 const ARCHIVE_COMMANDS = new Set([
-  'tar', 'unzip', '7z', 'gunzip', 'gzip', 'bzip2', 'bunzip2', 'xz', 'unxz', 'unzip',
+  'tar', 'unzip', '7z', 'gunzip', 'gzip', 'bzip2', 'bunzip2', 'xz', 'unxz',
 ]);
 const PACKAGE_COMMANDS = new Set([
   'dpkg', 'rpm', 'apk', 'apt', 'apt-get', 'yum', 'dnf', 'zypper', 'pacman',
@@ -40,16 +41,21 @@ const WGET_LONG_VALUE_OPTS = new Set([
   '--post-file', '--method', '--body-data', '--body-file', '--ca-certificate',
   '--certificate', '--private-key', '--load-cookies', '--save-cookies', '--limit-rate',
   '--execute', '--input-file', '--base', '--referer', '--level', '--accept', '--reject',
-  '--domains', '--exclude-domains', '--quota', '--span-hosts',
+  '--domains', '--exclude-domains', '--quota',
 ]);
 const WGET_SHORT_VALUE_OPTS = new Set([
   'O', 'P', 'o', 'a', 't', 'T', 'w', 'U', 'e', 'i', 'B', 'Q', 'l', 'A', 'R', 'D', 'X',
 ]);
 
+const INTERNAL_KEYS = [
+  '_unitLine', '_commandStartLine', '_rewriteType', '_insertOffset', '_replaceStart',
+  '_replaceEnd', '_downloadRaw', '_extractRaw', '_extractCommand', '_pipeStdout',
+  '_target', '_vars',
+];
+
 /**
  * Split tokens into pipeline stages on unquoted pipe tokens.
- * @param {{raw: string, value: string, line: number, pipe?: boolean}[]} tokens
- * @returns {{raw: string, value: string, line: number, pipe?: boolean}[][]}
+ * @param {{raw: string, value: string, line: number, start: number, end: number, pipe?: boolean}[]} tokens
  */
 function splitStages(tokens) {
   const stages = [];
@@ -68,7 +74,7 @@ function splitStages(tokens) {
 
 /**
  * Strip leading variable assignments and wrapper commands from a command stage.
- * @param {{raw: string, value: string, line: number}[]} tokens
+ * @param {{raw: string, value: string, line: number, start: number, end: number}[]} tokens
  */
 function stripPrefix(tokens) {
   let i = 0;
@@ -462,21 +468,79 @@ function findUsage(segments, downloadIndex, target) {
 }
 
 /**
+ * Parse a pin comment with pinned variable values.
+ * @param {string} line
+ * @returns {Map<string, string> | null}
+ */
+function parsePinCommentLine(line) {
+  const match = /#\s*binpin:\s*sha256 pinned for\s+(.+?)\s*$/.exec(line);
+  if (!match) return null;
+  const pinned = new Map();
+  for (const part of match[1].split(/\s+/)) {
+    const eq = part.indexOf('=');
+    if (eq > 0) pinned.set(part.slice(0, eq), part.slice(eq + 1));
+  }
+  return pinned.size ? pinned : null;
+}
+
+/**
+ * @param {string[]} sourceLines
+ * @param {(number | undefined)[]} lineNumbers
+ * @returns {Map<string, string> | null}
+ */
+function findPinComment(sourceLines, lineNumbers) {
+  for (const lineNo of lineNumbers) {
+    if (!lineNo || lineNo < 2) continue;
+    const above = sourceLines[lineNo - 2];
+    if (typeof above !== 'string') continue;
+    const pinned = parsePinCommentLine(above);
+    if (pinned) return pinned;
+  }
+  return null;
+}
+
+/**
+ * @param {string} rawUrl
+ * @param {Map<string, string>} currentVars
+ * @param {Map<string, string>} pinnedVars
+ * @returns {boolean}
+ */
+function isStalePin(rawUrl, currentVars, pinnedVars) {
+  if (!/\$/.test(rawUrl)) return false;
+  for (const [name, value] of pinnedVars) {
+    const current = currentVars.get(name);
+    if (current === undefined || current !== value) return true;
+  }
+  return false;
+}
+
+/**
  * @param {{line: number, rawUrl: string, url: string, kind: string, unitLine: number}} data
  */
 function makeFinding(data) {
-  return {
+  const result = {
     line: data.line,
     url: data.url || data.rawUrl,
     rawUrl: data.rawUrl,
     kind: data.kind,
-    fixable: data.kind !== 'pipe-to-shell',
+    fixable: data.kind !== 'pipe-to-shell' && data.kind !== 'stale-pin',
     _unitLine: data.unitLine,
+    _commandStartLine: data.commandStartLine ?? data.unitLine,
   };
+  if (data.rewriteType !== undefined) result._rewriteType = data.rewriteType;
+  if (data.insertOffset !== undefined) result._insertOffset = data.insertOffset;
+  if (data.replaceStart !== undefined) result._replaceStart = data.replaceStart;
+  if (data.replaceEnd !== undefined) result._replaceEnd = data.replaceEnd;
+  if (data.downloadRaw !== undefined) result._downloadRaw = data.downloadRaw;
+  if (data.extractRaw !== undefined) result._extractRaw = data.extractRaw;
+  if (data.extractCommand !== undefined) result._extractCommand = data.extractCommand;
+  if (data.pipeStdout !== undefined) result._pipeStdout = data.pipeStdout;
+  if (data.target !== undefined) result._target = data.target;
+  if (data.varsSnapshot) result._vars = data.varsSnapshot;
+  return result;
 }
 
 /**
- * @param {string} raw
  * @param {{raw: string, value: string, line: number}} token
  * @param {Map<string, string> | null} prefixVars
  * @returns {string}
@@ -488,12 +552,12 @@ function resolveUrl(token, prefixVars) {
 
 /**
  * Analyze a set of logical shell lines.
- * @param {{text: string, lineAt: (offset: number) => number}[]} logicalLines
+ * @param {{text: string, lineAt: (offset: number) => number, offsetAt?: (offset: number) => number, endAt?: (offset: number) => number}[]} logicalLines
  * @param {Map<string, string>} initialVars
  * @param {number} unitLine
- * @returns {ReturnType<typeof makeFinding>[]}
+ * @param {string[]} sourceLines
  */
-function analyzeCommands(logicalLines, initialVars, unitLine) {
+function analyzeCommands(logicalLines, initialVars, unitLine, sourceLines) {
   const vars = new Map(initialVars);
   const segments = [];
 
@@ -501,7 +565,7 @@ function analyzeCommands(logicalLines, initialVars, unitLine) {
   for (const line of logicalLines) {
     const clean = stripShellComment(line.text);
     if (!clean.trim()) continue;
-    const parts = splitSegments(clean, line.lineAt);
+    const parts = splitSegments(clean, line.lineAt, line.offsetAt, line.endAt);
 
     for (const part of parts) {
       const tokens = tokenize(part.text, vars, part.lineAt);
@@ -535,13 +599,17 @@ function analyzeCommands(logicalLines, initialVars, unitLine) {
       segments.push({
         tokens,
         text: tokens.map((token) => token.value).join(' '),
+        partText: part.text,
+        lineAt: part.lineAt,
+        sourceOffsetAt: part.offsetAt,
+        sourceEndAt: part.endAt,
         prefixVars,
+        varsSnapshot: prefixVars ? new Map(prefixVars) : new Map(vars),
       });
     }
   }
 
   // Second pass: find downloads and decide whether they are verified and used.
-  const findings = [];
   const pendingFiles = [];
   const immediate = [];
 
@@ -556,31 +624,105 @@ function analyzeCommands(logicalLines, initialVars, unitLine) {
     const parsed = head.name === 'curl' ? parseCurl(head.args) : parseWget(head.args);
     if (!parsed.urls.length) continue;
 
-    if (hasVerificationAfter(segments, index)) continue;
-
+    const verified = hasVerificationAfter(segments, index);
     const pipeKind = stages.length > 1 ? classifyPipeStages(stages.slice(1)) : null;
+
+    const firstToken = segment.tokens[0];
+    const downloadStageTokens = stages[0];
+    const lastDownloadToken = downloadStageTokens[downloadStageTokens.length - 1];
+    const lastToken = segment.tokens[segment.tokens.length - 1];
+    const commandStartLine = segment.lineAt(firstToken.start);
+    const downloadRaw = segment.partText.slice(firstToken.start, lastDownloadToken.end).trim();
+    const insertOffset = segment.sourceEndAt(lastDownloadToken.end);
+
+    let pipeMeta = null;
+    if (pipeKind) {
+      const pipeIndex = segment.tokens.findIndex((token) => token.pipe);
+      const firstExtractToken = segment.tokens[pipeIndex + 1];
+      const firstExtractInfo = stripPrefix(stages[1]);
+      pipeMeta = {
+        rewriteType: 'command-pipe',
+        replaceStart: segment.sourceOffsetAt(firstToken.start),
+        replaceEnd: segment.sourceEndAt(lastToken.end),
+        downloadRaw,
+        extractRaw: segment.partText.slice(firstExtractToken.start, lastToken.end).trim(),
+        extractCommand: firstExtractInfo.name,
+        pipeStdout: parsed.mode === 'stdout',
+        commandStartLine,
+        varsSnapshot: segment.varsSnapshot,
+      };
+    }
 
     for (const urlToken of parsed.urls) {
       const rawUrl = urlToken.raw;
       const url = resolveUrl(urlToken, segment.prefixVars);
       const line = urlToken.line;
 
+      if (verified) {
+        if (rawUrl.includes('$')) {
+          const pinned = findPinComment(sourceLines, [line, commandStartLine, unitLine]);
+          if (pinned && isStalePin(rawUrl, segment.varsSnapshot, pinned)) {
+            immediate.push(
+              makeFinding({
+                line,
+                rawUrl,
+                url,
+                kind: 'stale-pin',
+                unitLine,
+                commandStartLine,
+                varsSnapshot: segment.varsSnapshot,
+              }),
+            );
+          }
+        }
+        continue;
+      }
+
       if (parsed.mode === 'stdout') {
         if (pipeKind) {
-          immediate.push(makeFinding({ line, rawUrl, url, kind: pipeKind, unitLine }));
+          immediate.push(
+            makeFinding({
+              line,
+              rawUrl,
+              url,
+              kind: pipeKind,
+              unitLine,
+              ...pipeMeta,
+            }),
+          );
         }
         continue;
       }
 
       if (parsed.mode === 'remote') {
         if (pipeKind) {
-          immediate.push(makeFinding({ line, rawUrl, url, kind: pipeKind, unitLine }));
+          immediate.push(
+            makeFinding({
+              line,
+              rawUrl,
+              url,
+              kind: pipeKind,
+              unitLine,
+              ...pipeMeta,
+            }),
+          );
           continue;
         }
         const base = urlBasename(url);
         if (!base) continue;
         const target = parsed.dir ? `${parsed.dir.replace(/\/+$/, '')}/${base}` : base;
-        pendingFiles.push({ index, line, rawUrl, url, target, unitLine });
+        pendingFiles.push({
+          index,
+          line,
+          rawUrl,
+          url,
+          target,
+          unitLine,
+          commandStartLine,
+          rewriteType: 'command-file',
+          insertOffset,
+          varsSnapshot: segment.varsSnapshot,
+        });
         continue;
       }
 
@@ -593,9 +735,22 @@ function analyzeCommands(logicalLines, initialVars, unitLine) {
           url,
           target: parsed.path,
           unitLine,
+          commandStartLine,
+          rewriteType: 'command-file',
+          insertOffset,
+          varsSnapshot: segment.varsSnapshot,
         });
       } else if (pipeKind) {
-        immediate.push(makeFinding({ line, rawUrl, url, kind: pipeKind, unitLine }));
+        immediate.push(
+          makeFinding({
+            line,
+            rawUrl,
+            url,
+            kind: pipeKind,
+            unitLine,
+            ...pipeMeta,
+          }),
+        );
       }
     }
   }
@@ -612,6 +767,11 @@ function analyzeCommands(logicalLines, initialVars, unitLine) {
           url: pending.url,
           kind,
           unitLine: pending.unitLine,
+          commandStartLine: pending.commandStartLine,
+          rewriteType: pending.rewriteType,
+          insertOffset: pending.insertOffset,
+          target: pending.target,
+          varsSnapshot: pending.varsSnapshot,
         }),
       );
     }
@@ -622,52 +782,55 @@ function analyzeCommands(logicalLines, initialVars, unitLine) {
 
 /**
  * @param {string} content
- * @returns {{keyword: string, rest: string, lineAt: (offset: number) => number, startLine: number}[]}
+ * @returns {{keyword: string, rest: string, lineAt: (offset: number) => number, offsetAt: (offset: number) => number, endAt: (offset: number) => number, startLine: number}[]}
  */
 function parseDockerfileInstructions(content) {
-  const lines = content.split(/\r?\n/);
+  const sourceParts = splitSourceLines(content);
   const instructions = [];
   let i = 0;
 
-  while (i < lines.length) {
-    const trimmed = lines[i].trim();
+  while (i < sourceParts.length) {
+    const trimmed = sourceParts[i].text.trim();
     if (!trimmed || trimmed.startsWith('#')) {
       i++;
       continue;
     }
-    const startLine = i + 1;
-    let text = '';
-    const marks = [];
+    const startLine = sourceParts[i].line;
+    const instructionParts = [];
 
-    while (i < lines.length) {
-      const currentLine = i + 1;
-      let line = lines[i];
-      if (currentLine !== startLine && line.trim().startsWith('#')) {
+    while (i < sourceParts.length) {
+      const part = sourceParts[i];
+      if (part.line !== startLine && part.text.trim().startsWith('#')) {
         i++;
         continue;
       }
-      const trailing = line.match(/\\+$/);
+      instructionParts.push(part);
+      const trailing = part.text.match(/\\+$/);
       const continued = trailing ? trailing[0].length % 2 === 1 : false;
-      if (continued) line = line.slice(0, -1);
-      if (!marks.length || marks[marks.length - 1].line !== currentLine) {
-        marks.push({ start: text.length, line: currentLine });
-      }
-      text += line + (continued ? ' ' : '');
       i++;
       if (!continued) break;
     }
 
+    const logicalLines = buildLogicalLines(instructionParts);
+    if (!logicalLines.length) continue;
+    const logical = logicalLines[0];
+    const text = logical.text;
     const match = /^\s*([A-Za-z]+)(?:\s+([\s\S]*))?$/.exec(text);
     if (!match) continue;
     const keyword = match[1].toUpperCase();
     const rest = match[2] ?? '';
     const restStart = text.length - rest.length;
-    const baseLineAt = makeLineAt(marks);
+    const baseLineAt = logical.lineAt;
+    const baseOffsetAt = logical.offsetAt;
+    const baseEndAt = logical.endAt;
+
     instructions.push({
       keyword,
       rest,
-      lineAt: (offset) => baseLineAt(restStart + offset),
       startLine,
+      lineAt: (offset) => baseLineAt(restStart + offset),
+      offsetAt: (offset) => baseOffsetAt(restStart + offset),
+      endAt: (offset) => baseEndAt(restStart + offset),
     });
   }
 
@@ -699,9 +862,9 @@ function classifyAddKind(url, dest) {
 
 /**
  * @param {string} content
- * @returns {object[]}
+ * @param {boolean} detailed
  */
-export function analyzeDockerfile(content) {
+function runDockerfileAnalysis(content, detailed) {
   const lines = content.split(/\r?\n/);
   const vars = new Map();
   const findings = [];
@@ -736,10 +899,13 @@ export function analyzeDockerfile(content) {
       const stripped = inst.rest.replace(/^(?:--\S+\s+)+/, '');
       const removed = inst.rest.length - stripped.length;
       const runLineAt = (offset) => inst.lineAt(removed + offset);
+      const runOffsetAt = (offset) => inst.offsetAt(removed + offset);
+      const runEndAt = (offset) => inst.endAt(removed + offset);
       const rawFindings = analyzeCommands(
-        [{ text: stripped, lineAt: runLineAt }],
+        [{ text: stripped, lineAt: runLineAt, offsetAt: runOffsetAt, endAt: runEndAt }],
         vars,
         inst.startLine,
+        lines,
       );
       findings.push(...rawFindings);
       continue;
@@ -770,14 +936,39 @@ export function analyzeDockerfile(content) {
       for (const source of positional.slice(0, -1)) {
         const url = source.value;
         if (!/^https?:\/\//i.test(url)) continue;
-        if (hasChecksum) continue;
+        const rawUrl = source.raw;
+        const line = source.line;
+        const varsSnapshot = new Map(vars);
+        if (hasChecksum) {
+          if (rawUrl.includes('$')) {
+            const pinned = findPinComment(lines, [line, inst.startLine]);
+            if (pinned && isStalePin(rawUrl, varsSnapshot, pinned)) {
+              findings.push(
+                makeFinding({
+                  line,
+                  rawUrl,
+                  url,
+                  kind: 'stale-pin',
+                  unitLine: inst.startLine,
+                  commandStartLine: inst.startLine,
+                  varsSnapshot,
+                }),
+              );
+            }
+          }
+          continue;
+        }
         findings.push(
           makeFinding({
-            line: source.line,
-            rawUrl: source.raw,
+            line,
+            rawUrl,
             url,
             kind: classifyAddKind(url, dest),
             unitLine: inst.startLine,
+            commandStartLine: inst.startLine,
+            rewriteType: 'dockerfile-add',
+            insertOffset: inst.offsetAt(0),
+            varsSnapshot,
           }),
         );
       }
@@ -785,7 +976,37 @@ export function analyzeDockerfile(content) {
     }
   }
 
-  return finalizeFindings(findings, lines);
+  return finalizeFindings(findings, lines, detailed);
+}
+
+/**
+ * Analyze a Dockerfile.
+ * @param {string} content
+ * @returns {object[]}
+ */
+export function analyzeDockerfile(content) {
+  return runDockerfileAnalysis(content, false);
+}
+
+/**
+ * Analyze a Dockerfile and keep internal rewrite metadata.
+ * @param {string} content
+ * @returns {object[]}
+ */
+export function analyzeDockerfileDetailed(content) {
+  return runDockerfileAnalysis(content, true);
+}
+
+/**
+ * @param {string} content
+ * @param {boolean} detailed
+ */
+function runShellAnalysis(content, detailed) {
+  const lines = content.split(/\r?\n/);
+  const parts = splitSourceLines(content);
+  const logicalLines = buildLogicalLines(parts);
+  const findings = analyzeCommands(logicalLines, new Map(), 1, lines);
+  return finalizeFindings(findings, lines, detailed);
 }
 
 /**
@@ -794,18 +1015,25 @@ export function analyzeDockerfile(content) {
  * @returns {object[]}
  */
 export function analyzeShellFile(content) {
-  const lines = content.split(/\r?\n/);
-  const logicalLines = joinBackslashLines(content, 1);
-  const rawFindings = analyzeCommands(logicalLines, new Map(), 1);
-  return finalizeFindings(rawFindings, lines);
+  return runShellAnalysis(content, false);
+}
+
+/**
+ * Analyze a shell script file and keep internal rewrite metadata.
+ * @param {string} content
+ * @returns {object[]}
+ */
+export function analyzeShellFileDetailed(content) {
+  return runShellAnalysis(content, true);
 }
 
 /**
  * @param {string} content
- * @returns {object[]}
+ * @param {boolean} detailed
  */
-export function analyzeWorkflow(content) {
+function runWorkflowAnalysis(content, detailed) {
   const lines = content.split(/\r?\n/);
+  const sourceParts = splitSourceLines(content);
   const envVars = new Map();
   const findings = [];
 
@@ -842,13 +1070,18 @@ export function analyzeWorkflow(content) {
     const rest = match[3].trim();
 
     if (/^[|>]/.test(rest)) {
-      const blockLines = [];
+      const blockParts = [];
       let contentIndent = null;
       let j = i + 1;
       while (j < lines.length) {
+        const sourcePart = sourceParts[j];
         const blockLine = lines[j];
         if (!blockLine.trim()) {
-          blockLines.push('');
+          blockParts.push({
+            text: '',
+            line: j + 1,
+            sourceStart: sourcePart ? sourcePart.sourceStart : 0,
+          });
           j++;
           continue;
         }
@@ -856,40 +1089,75 @@ export function analyzeWorkflow(content) {
         if (indent <= runCol) break;
         if (contentIndent === null) contentIndent = indent;
         if (indent < contentIndent) break;
-        blockLines.push(blockLine.slice(contentIndent));
+        blockParts.push({
+          text: blockLine.slice(contentIndent),
+          line: j + 1,
+          sourceStart: (sourcePart ? sourcePart.sourceStart : 0) + contentIndent,
+        });
         j++;
       }
-      const text = blockLines.join('\n');
-      const logicalLines = joinBackslashLines(text, i + 2);
-      const rawFindings = analyzeCommands(logicalLines, envVars, unitLine);
+      const logicalLines = buildLogicalLines(blockParts);
+      const rawFindings = analyzeCommands(logicalLines, envVars, unitLine, lines);
       findings.push(...rawFindings);
       i = j - 1;
       continue;
     }
 
     let command = rest;
+    let quoteShift = 0;
     if (command.length >= 2) {
       const first = command[0];
       const last = command[command.length - 1];
       if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+        quoteShift = 1;
         command = command.slice(1, -1);
       }
     }
     if (!command) continue;
-    const logicalLines = [{ text: command, lineAt: () => unitLine }];
-    const rawFindings = analyzeCommands(logicalLines, envVars, unitLine);
+    const rawRest = match[3];
+    const restColumn = line.length - rawRest.length;
+    const trimmedStart = rawRest.length - rawRest.trimStart().length;
+    const cmdStartColumn = restColumn + trimmedStart + quoteShift;
+    const lineStart = sourceParts[i] ? sourceParts[i].sourceStart : 0;
+    const offsetAt = (offset) => lineStart + cmdStartColumn + Math.min(offset, command.length);
+    const logicalLines = [{
+      text: command,
+      lineAt: () => unitLine,
+      offsetAt,
+      endAt: offsetAt,
+    }];
+    const rawFindings = analyzeCommands(logicalLines, envVars, unitLine, lines);
     findings.push(...rawFindings);
   }
 
-  return finalizeFindings(findings, lines);
+  return finalizeFindings(findings, lines, detailed);
 }
 
 /**
- * @param {{line: number, _unitLine?: number}[]} findings
- * @param {string[]} sourceLines
+ * Analyze a GitHub Actions workflow.
+ * @param {string} content
  * @returns {object[]}
  */
-function finalizeFindings(findings, sourceLines) {
+export function analyzeWorkflow(content) {
+  return runWorkflowAnalysis(content, false);
+}
+
+/**
+ * Analyze a GitHub Actions workflow and keep internal rewrite metadata.
+ * @param {string} content
+ * @returns {object[]}
+ */
+export function analyzeWorkflowDetailed(content) {
+  return runWorkflowAnalysis(content, true);
+}
+
+/**
+ * @param {{line: number, _unitLine?: number, _commandStartLine?: number}[]} findings
+ * @param {string[]} sourceLines
+ * @param {boolean} detailed
+ * @returns {object[]}
+ */
+function finalizeFindings(findings, sourceLines, detailed) {
   const isIgnored = (line) => {
     if (!line || line < 2) return false;
     const above = sourceLines[line - 2];
@@ -898,14 +1166,26 @@ function finalizeFindings(findings, sourceLines) {
 
   const out = [];
   for (const finding of findings) {
-    if (isIgnored(finding.line) || isIgnored(finding._unitLine)) continue;
-    out.push({
+    if (
+      isIgnored(finding.line) ||
+      isIgnored(finding._unitLine) ||
+      isIgnored(finding._commandStartLine)
+    ) {
+      continue;
+    }
+    const result = {
       line: finding.line,
       url: finding.url,
       rawUrl: finding.rawUrl,
       kind: finding.kind,
       fixable: finding.fixable,
-    });
+    };
+    if (detailed) {
+      for (const key of INTERNAL_KEYS) {
+        if (finding[key] !== undefined) result[key] = finding[key];
+      }
+    }
+    out.push(result);
   }
   out.sort((a, b) => {
     if (a.line !== b.line) return a.line - b.line;

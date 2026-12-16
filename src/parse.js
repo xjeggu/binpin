@@ -20,39 +20,119 @@ export function makeLineAt(marks) {
 }
 
 /**
+ * Split source text into physical line parts with absolute offsets.
+ * @param {string} content
+ * @returns {{text: string, line: number, sourceStart: number}[]}
+ */
+export function splitSourceLines(content) {
+  const parts = [];
+  let start = 0;
+  let line = 1;
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] === '\n') {
+      let end = i;
+      if (end > start && content[end - 1] === '\r') end--;
+      parts.push({ text: content.slice(start, end), line, sourceStart: start });
+      start = i + 1;
+      line++;
+    }
+  }
+  let end = content.length;
+  if (end > start && content[end - 1] === '\r') end--;
+  parts.push({ text: content.slice(start, end), line, sourceStart: start });
+  return parts;
+}
+
+/**
+ * @param {{text?: string, pieces: {joinedStart: number, sourceStart: number, length: number}[], marks: {start: number, line: number}[]}} current
+ */
+function finalizeLogical(current) {
+  const pieces = current.pieces;
+  const offsetAt = (index) => {
+    if (!pieces.length) return 0;
+    for (let i = pieces.length - 1; i >= 0; i--) {
+      const piece = pieces[i];
+      if (index >= piece.joinedStart) {
+        return piece.sourceStart + Math.min(index - piece.joinedStart, piece.length);
+      }
+    }
+    return pieces[0].sourceStart;
+  };
+  const endAt = (index) => {
+    if (index <= 0) return offsetAt(0);
+    const target = index - 1;
+    for (let i = pieces.length - 1; i >= 0; i--) {
+      const piece = pieces[i];
+      if (target >= piece.joinedStart && target < piece.joinedStart + piece.length) {
+        return piece.sourceStart + (target - piece.joinedStart) + 1;
+      }
+    }
+    return offsetAt(index);
+  };
+  return {
+    text: current.text,
+    lineAt: makeLineAt(current.marks),
+    offsetAt,
+    endAt,
+  };
+}
+
+/**
+ * Join physical line parts into logical lines, keeping line numbers and
+ * absolute source offsets.
+ * @param {{text: string, line: number, sourceStart: number}[]} parts
+ * @returns {{text: string, lineAt: (offset: number) => number, offsetAt: (index: number) => number, endAt: (index: number) => number}[]}
+ */
+export function buildLogicalLines(parts) {
+  const result = [];
+  let current = null;
+
+  for (const part of parts) {
+    const trailing = part.text.match(/\\+$/);
+    const continued = trailing ? trailing[0].length % 2 === 1 : false;
+    const content = continued ? part.text.slice(0, -1) : part.text;
+
+    if (!current) current = { text: '', pieces: [], marks: [] };
+    if (!current.marks.length || current.marks[current.marks.length - 1].line !== part.line) {
+      current.marks.push({ start: current.text.length, line: part.line });
+    }
+    if (content.length) {
+      current.pieces.push({
+        joinedStart: current.text.length,
+        sourceStart: part.sourceStart,
+        length: content.length,
+      });
+      current.text += content;
+    }
+    if (continued) {
+      current.pieces.push({
+        joinedStart: current.text.length,
+        sourceStart: part.sourceStart + content.length,
+        length: 1,
+      });
+      current.text += ' ';
+    } else {
+      result.push(finalizeLogical(current));
+      current = null;
+    }
+  }
+
+  if (current) result.push(finalizeLogical(current));
+  return result;
+}
+
+/**
  * Join backslash-continued lines into logical lines while keeping line numbers.
  * @param {string} text
  * @param {number} startLine 1-based line number of the first line in text
  * @returns {{text: string, lineAt: (offset: number) => number}[]}
  */
 export function joinBackslashLines(text, startLine = 1) {
-  const rawLines = text.split(/\r?\n/);
-  const result = [];
-  let current = null;
-
-  for (let i = 0; i < rawLines.length; i++) {
-    const lineNo = startLine + i;
-    let line = rawLines[i];
-    const trailing = line.match(/\\+$/);
-    const continued = trailing ? trailing[0].length % 2 === 1 : false;
-    if (continued) line = line.slice(0, -1);
-
-    if (!current) current = { text: '', marks: [] };
-    if (!current.marks.length || current.marks[current.marks.length - 1].line !== lineNo) {
-      current.marks.push({ start: current.text.length, line: lineNo });
-    }
-    current.text += line + (continued ? ' ' : '');
-
-    if (!continued) {
-      result.push({ text: current.text, lineAt: makeLineAt(current.marks) });
-      current = null;
-    }
-  }
-
-  if (current) {
-    result.push({ text: current.text, lineAt: makeLineAt(current.marks) });
-  }
-  return result;
+  const parts = splitSourceLines(text).map((part) => ({
+    ...part,
+    line: part.line + startLine - 1,
+  }));
+  return buildLogicalLines(parts).map((line) => ({ text: line.text, lineAt: line.lineAt }));
 }
 
 /**
@@ -61,7 +141,7 @@ export function joinBackslashLines(text, startLine = 1) {
  * @param {string} input
  * @param {Map<string, string> | Record<string, string>} vars
  * @param {(offset: number) => number} lineAt
- * @returns {{raw: string, value: string, line: number, pipe?: boolean}[]}
+ * @returns {{raw: string, value: string, line: number, start: number, end: number, pipe?: boolean}[]}
  */
 export function tokenize(input, vars = new Map(), lineAt = () => 1) {
   const map = vars instanceof Map ? vars : new Map(Object.entries(vars || {}));
@@ -73,7 +153,7 @@ export function tokenize(input, vars = new Map(), lineAt = () => 1) {
     if (i >= input.length) break;
 
     if (input[i] === '|' && input[i + 1] !== '|') {
-      tokens.push({ raw: '|', value: '|', line: lineAt(i), pipe: true });
+      tokens.push({ raw: '|', value: '|', line: lineAt(i), start: i, end: i + 1, pipe: true });
       i++;
       continue;
     }
@@ -135,7 +215,7 @@ export function tokenize(input, vars = new Map(), lineAt = () => 1) {
       .join('');
 
     if (raw.length > 0 || parts.length > 0) {
-      tokens.push({ raw, value, line: lineAt(start) });
+      tokens.push({ raw, value, line: lineAt(start), start, end: i });
     }
   }
 
@@ -146,9 +226,11 @@ export function tokenize(input, vars = new Map(), lineAt = () => 1) {
  * Split a logical line into commands on &&, || and ; outside quotes.
  * @param {string} text
  * @param {(offset: number) => number} lineAt
- * @returns {{text: string, lineAt: (offset: number) => number}[]}
+ * @param {(offset: number) => number} [offsetAt]
+ * @param {(offset: number) => number} [endAt]
+ * @returns {{text: string, lineAt: (offset: number) => number, offsetAt?: (offset: number) => number, endAt?: (offset: number) => number}[]}
  */
-export function splitSegments(text, lineAt) {
+export function splitSegments(text, lineAt, offsetAt, endAt) {
   const segments = [];
 
   const push = (start, end) => {
@@ -157,10 +239,13 @@ export function splitSegments(text, lineAt) {
     while (s < e && /\s/.test(text[s])) s++;
     while (e > s && /\s/.test(text[e - 1])) e--;
     if (e > s) {
-      segments.push({
+      const segment = {
         text: text.slice(s, e),
         lineAt: (offset) => lineAt(s + offset),
-      });
+      };
+      if (offsetAt) segment.offsetAt = (offset) => offsetAt(s + offset);
+      if (endAt) segment.endAt = (offset) => endAt(s + offset);
+      segments.push(segment);
     }
   };
 

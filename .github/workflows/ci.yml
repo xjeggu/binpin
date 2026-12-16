@@ -17,3 +17,15 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
       - run: npm test
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Pin a real GitHub release and verify with Docker
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash test/integration/docker.sh

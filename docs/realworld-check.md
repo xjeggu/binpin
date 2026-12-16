@@ -261,3 +261,64 @@ Patterns that produced false positives or misses:
 4. URLs built by command substitution, function parameters, or user-defined helper calls are not resolved (direnv, fzf, k3s install scripts, trivy).
 5. Downloads whose output file is never used by a recognized command are dropped even if unverified (k3s Helm charts, jq-template.awk).
 6. `Expand-Archive` and PowerShell `${env:NAME}` syntax are not supported in workflows (hugo Windows step).
+
+## Baseline
+
+Output of `scripts/realworld.sh` on 2026-12-16 against the current code. The script compares the findings with `scripts/realworld-expected.json` and exits with code 1 when a finding is missed or unexpected.
+
+```
+== direnv (https://github.com/direnv/direnv @ 3d0b4ae1ed83064a10ada052949596e7463a8768) ==
+expected found: 0/1
+missed: 1
+  missed: install.sh:105 $download_url
+unexpected: 0
+== fzf (https://github.com/junegunn/fzf @ afbcb9450b2d2e644930ea4180ae054557fec324) ==
+expected found: 0/4
+missed: 4
+  missed: install:125 $1
+  missed: install:129 $1
+  missed: install:139 $1
+  missed: install:143 $1
+unexpected: 0
+== golang (https://github.com/docker-library/golang @ d083a218e881288d9f17afc99c6a48b445212c92) ==
+expected found: 0/1
+missed: 1
+  missed: apply-templates.sh:11 https://github.com/docker-library/bashbrew/raw/9f6a35772ac863a0241f147c820354e4008edf38/scripts/jq-template.awk
+unexpected: 0
+== helm (https://github.com/helm/helm @ bd719e30bce64ae2b3f8fc72d54de7274cf942a9) ==
+expected found: 0/0
+missed: 0
+unexpected: 6
+  unexpected: scripts/get:119 https://get.helm.sh/helm-$DESIRED_VERSION-$OS-$ARCH.tar.gz (archive)
+  unexpected: scripts/get:121 https://get.helm.sh/helm-$DESIRED_VERSION-$OS-$ARCH.tar.gz (archive)
+  unexpected: scripts/get-helm-3:166 https://get.helm.sh/helm-$DESIRED_VERSION-$OS-$ARCH.tar.gz (archive)
+  unexpected: scripts/get-helm-3:169 https://get.helm.sh/helm-$DESIRED_VERSION-$OS-$ARCH.tar.gz (archive)
+  unexpected: scripts/get-helm-4:166 https://get.helm.sh/helm-$DESIRED_VERSION-$OS-$ARCH.tar.gz (archive)
+  unexpected: scripts/get-helm-4:169 https://get.helm.sh/helm-$DESIRED_VERSION-$OS-$ARCH.tar.gz (archive)
+== hugo (https://github.com/gohugoio/hugo @ 2e8494f12b74cc8201807a00e6273aec00972f08) ==
+expected found: 1/2
+missed: 1
+  missed: .github/workflows/test.yml:115 https://github.com/sass/dart-sass/releases/download/${env:SASS_VERSION}/dart-sass-${env:SASS_VERSION}-windows-x64.zip
+unexpected: 0
+== k3s (https://github.com/k3s-io/k3s @ ba784a6f589c3daf9d38d226fd3e96b10c4c1834) ==
+expected found: 0/1
+missed: 1
+  missed: scripts/download:51 ${CHARTS_URL}/${CHART_NAME}/${CHART_FILE}
+unexpected: 3
+  unexpected: .github/workflows/trivy-scan.yml:59 https://github.com/rancher/vexhub/raw/refs/heads/main/reports/rancher.openvex.json.gz (archive)
+  unexpected: scripts/image_scan.sh:36 https://github.com/rancher/vexhub/raw/refs/heads/main/reports/rancher.openvex.json.gz (archive)
+  unexpected: tests/e2e/scripts/setup_rootless.sh:10 https://raw.githubusercontent.com/k3s-io/k3s/main/k3s-rootless.service (binary)
+== postgres (https://github.com/docker-library/postgres @ 5f4fd2610c1a678ef1bc7ec2962e39f32d895387) ==
+expected found: 0/1
+missed: 1
+  missed: apply-templates.sh:13 https://github.com/docker-library/bashbrew/raw/9f6a35772ac863a0241f147c820354e4008edf38/scripts/jq-template.awk
+unexpected: 1
+  unexpected: versions.sh:39 http://apt.postgresql.org/pub/repos/apt/dists//$1-pgdg/$1/binary-$1/Packages.bz2 (archive)
+== trivy (https://github.com/aquasecurity/trivy @ ddea349055d66f181bbbd458585745fccf856460) ==
+expected found: 0/0
+missed: 0
+unexpected: 0
+EXIT=1
+```
+
+The expected entries count each download call site. The four fzf call sites (lines 125, 129, 139 and 143) are one logical download, as counted in the Summary table above. Totals: 1 expected finding found, 9 expected call sites missed (6 logical missed downloads), and 10 unexpected false positives.

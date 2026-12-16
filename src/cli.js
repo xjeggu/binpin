@@ -6,8 +6,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanPaths } from './scan.js';
+import { pinPaths } from './pin.js';
 
 const HELP_TEXT = `Usage: binpin check [paths...] [options]
+       binpin pin [paths...] [--dry-run|--write] [options]
 
 Scan Dockerfiles, shell scripts and GitHub Actions workflows for
 downloads that are not verified with a checksum.
@@ -16,14 +18,16 @@ Paths default to the current directory. node_modules and .git are skipped.
 
 Options:
   --json             Print findings as a JSON array
-  --quiet            Print no output, only set the exit code
+  --quiet            Print no output, only set the exit code (check)
   --ignore <glob>    Ignore files matching <glob> (repeatable)
+  --dry-run          Show a unified diff without changing files (pin, default)
+  --write            Rewrite files in place (pin)
   -h, --help         Show this help
   --version          Show the version
 
 Exit codes:
-  0  no findings
-  1  findings found
+  0  no findings (check) or pin completed
+  1  findings found (check)
   2  usage error
 `;
 
@@ -42,7 +46,6 @@ function readVersion() {
 
 /**
  * @param {string[]} argv
- * @returns {{help: boolean, version: boolean, json: boolean, quiet: boolean, ignore: string[], paths: string[], error: string | null}}
  */
 function parseArgs(argv) {
   const options = {
@@ -50,11 +53,13 @@ function parseArgs(argv) {
     version: false,
     json: false,
     quiet: false,
+    dryRun: false,
+    write: false,
     ignore: [],
     paths: [],
+    command: null,
     error: null,
   };
-  let command = null;
   let endOfOptions = false;
 
   for (let i = 0; i < argv.length; i++) {
@@ -79,6 +84,14 @@ function parseArgs(argv) {
       options.quiet = true;
       continue;
     }
+    if (!endOfOptions && arg === '--dry-run') {
+      options.dryRun = true;
+      continue;
+    }
+    if (!endOfOptions && arg === '--write') {
+      options.write = true;
+      continue;
+    }
     if (!endOfOptions && (arg === '--ignore' || arg.startsWith('--ignore='))) {
       let value;
       if (arg === '--ignore') {
@@ -101,8 +114,8 @@ function parseArgs(argv) {
       options.error = `unknown option: ${arg}`;
       return options;
     }
-    if (command === null) {
-      command = arg;
+    if (options.command === null) {
+      options.command = arg;
     } else {
       options.paths.push(arg);
     }
@@ -110,12 +123,20 @@ function parseArgs(argv) {
 
   if (options.help || options.version) return options;
 
-  if (command === null) {
+  if (options.command === null) {
     options.error = 'missing command';
     return options;
   }
-  if (command !== 'check') {
-    options.error = `unknown command: ${command}`;
+  if (options.command !== 'check' && options.command !== 'pin') {
+    options.error = `unknown command: ${options.command}`;
+    return options;
+  }
+  if (options.command === 'check' && (options.dryRun || options.write)) {
+    options.error = '--dry-run and --write are only valid for pin';
+    return options;
+  }
+  if (options.command === 'pin' && options.dryRun && options.write) {
+    options.error = 'choose either --dry-run or --write';
     return options;
   }
   return options;
@@ -123,9 +144,9 @@ function parseArgs(argv) {
 
 /**
  * @param {string[]} argv
- * @returns {number} exit code
+ * @returns {Promise<number>} exit code
  */
-export function run(argv) {
+export async function run(argv) {
   const options = parseArgs(argv);
 
   if (options.help) {
@@ -142,28 +163,78 @@ export function run(argv) {
     return 2;
   }
 
-  let findings;
+  if (options.command === 'check') {
+    let findings;
+    try {
+      findings = scanPaths(options.paths.length ? options.paths : ['.'], {
+        cwd: process.cwd(),
+        ignore: options.ignore,
+      });
+    } catch (error) {
+      process.stderr.write(`binpin: ${error.message}\n`);
+      return 2;
+    }
+
+    if (!options.quiet) {
+      if (options.json) {
+        process.stdout.write(`${JSON.stringify(findings, null, 2)}\n`);
+      } else {
+        for (const finding of findings) {
+          process.stdout.write(`${finding.file}:${finding.line} ${finding.kind} ${finding.url}\n`);
+        }
+      }
+    }
+    return findings.length > 0 ? 1 : 0;
+  }
+
+  let outcome;
   try {
-    findings = scanPaths(options.paths.length ? options.paths : ['.'], {
+    outcome = await pinPaths(options.paths.length ? options.paths : ['.'], {
       cwd: process.cwd(),
       ignore: options.ignore,
+      write: options.write,
     });
   } catch (error) {
     process.stderr.write(`binpin: ${error.message}\n`);
     return 2;
   }
 
-  if (!options.quiet) {
-    if (options.json) {
-      process.stdout.write(`${JSON.stringify(findings, null, 2)}\n`);
+  if (options.json) {
+    process.stdout.write(`${JSON.stringify(outcome.results, null, 2)}\n`);
+    for (const result of outcome.results) {
+      if (result.warning) {
+        process.stderr.write(`warning: ${result.file}:${result.line}: ${result.warning}\n`);
+      }
+    }
+    return 0;
+  }
+
+  if (!options.write) {
+    for (const entry of outcome.diffs) {
+      process.stdout.write(entry.diff);
+    }
+  }
+  for (const result of outcome.results) {
+    if (result.warning) {
+      process.stderr.write(`warning: ${result.file}:${result.line}: ${result.warning}\n`);
+    }
+  }
+  for (const result of outcome.results) {
+    if (result.status === 'pinned') {
+      const hashText = result.hashes
+        ? `sha256 amd64=${result.hashes.amd64} arm64=${result.hashes.arm64}`
+        : `sha256=${result.hash}`;
+      process.stdout.write(`${result.file}:${result.line} ${result.url} source=${result.source} ${hashText}\n`);
     } else {
-      for (const finding of findings) {
-        process.stdout.write(`${finding.file}:${finding.line} ${finding.kind} ${finding.url}\n`);
+      const reason = result.reason || 'unknown error';
+      if (reason.startsWith('not fixable:')) {
+        process.stdout.write(`${result.file}:${result.line} ${result.url} ${reason}\n`);
+      } else {
+        process.stdout.write(`${result.file}:${result.line} ${result.url} not pinned: ${reason}\n`);
       }
     }
   }
-
-  return findings.length > 0 ? 1 : 0;
+  return 0;
 }
 
 if (process.argv[1]) {
@@ -171,7 +242,9 @@ if (process.argv[1]) {
     const entry = fs.realpathSync(process.argv[1]);
     const self = fs.realpathSync(fileURLToPath(import.meta.url));
     if (path.resolve(entry) === path.resolve(self)) {
-      process.exitCode = run(process.argv.slice(2));
+      Promise.resolve(run(process.argv.slice(2))).then((code) => {
+        process.exitCode = code;
+      });
     }
   } catch {
     // Imported as a module or entry path is not readable; do nothing.

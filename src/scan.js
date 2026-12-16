@@ -3,7 +3,11 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { analyzeDockerfile, analyzeShellFile, analyzeWorkflow } from './detect.js';
+import {
+  analyzeDockerfileDetailed,
+  analyzeShellFileDetailed,
+  analyzeWorkflowDetailed,
+} from './detect.js';
 
 const SKIP_DIRS = new Set(['node_modules', '.git']);
 
@@ -218,12 +222,12 @@ function discoverFiles(roots, options) {
 }
 
 /**
- * Scan the given paths for unverified downloads.
+ * Scan paths and keep internal rewrite metadata.
  * @param {string[]} paths
  * @param {{cwd?: string, ignore?: string[]}} [options]
- * @returns {{file: string, line: number, url: string, rawUrl: string, kind: string, fixable: boolean}[]}
+ * @returns {object[]}
  */
-export function scanPaths(paths, options = {}) {
+export function scanPathsDetailed(paths, options = {}) {
   const cwd = options.cwd || process.cwd();
   const ignoreMatcher = createIgnoreMatcher(options.ignore || []);
   const files = discoverFiles(paths.length ? paths : ['.'], { cwd, ignore: ignoreMatcher });
@@ -242,21 +246,36 @@ export function scanPaths(paths, options = {}) {
     if (!type) continue;
 
     let fileFindings;
-    if (type === 'dockerfile') fileFindings = analyzeDockerfile(content);
-    else if (type === 'workflow') fileFindings = analyzeWorkflow(content);
-    else fileFindings = analyzeShellFile(content);
+    if (type === 'dockerfile') fileFindings = analyzeDockerfileDetailed(content);
+    else if (type === 'workflow') fileFindings = analyzeWorkflowDetailed(content);
+    else fileFindings = analyzeShellFileDetailed(content);
 
     for (const finding of fileFindings) {
       findings.push({
+        ...finding,
         file: displayPath,
-        line: finding.line,
-        url: finding.url,
-        rawUrl: finding.rawUrl,
-        kind: finding.kind,
-        fixable: finding.fixable,
+        absPath,
+        type,
       });
     }
   }
 
   return findings;
+}
+
+/**
+ * Scan the given paths for unverified downloads.
+ * @param {string[]} paths
+ * @param {{cwd?: string, ignore?: string[]}} [options]
+ * @returns {{file: string, line: number, url: string, rawUrl: string, kind: string, fixable: boolean}[]}
+ */
+export function scanPaths(paths, options = {}) {
+  return scanPathsDetailed(paths, options).map((finding) => ({
+    file: finding.file,
+    line: finding.line,
+    url: finding.url,
+    rawUrl: finding.rawUrl,
+    kind: finding.kind,
+    fixable: finding.fixable,
+  }));
 }

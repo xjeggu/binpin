@@ -1,0 +1,108 @@
+{
+  "repos": [
+    {
+      "name": "direnv",
+      "url": "https://github.com/direnv/direnv",
+      "commit": "3d0b4ae1ed83064a10ada052949596e7463a8768",
+      "expected": [
+        {
+          "file": "install.sh",
+          "line": 105,
+          "url": "$download_url"
+        }
+      ]
+    },
+    {
+      "name": "fzf",
+      "url": "https://github.com/junegunn/fzf",
+      "commit": "afbcb9450b2d2e644930ea4180ae054557fec324",
+      "expected": [
+        {
+          "file": "install",
+          "line": 125,
+          "url": "$1"
+        },
+        {
+          "file": "install",
+          "line": 129,
+          "url": "$1"
+        },
+        {
+          "file": "install",
+          "line": 139,
+          "url": "$1"
+        },
+        {
+          "file": "install",
+          "line": 143,
+          "url": "$1"
+        }
+      ]
+    },
+    {
+      "name": "golang",
+      "url": "https://github.com/docker-library/golang",
+      "commit": "d083a218e881288d9f17afc99c6a48b445212c92",
+      "expected": [
+        {
+          "file": "apply-templates.sh",
+          "line": 11,
+          "url": "https://github.com/docker-library/bashbrew/raw/9f6a35772ac863a0241f147c820354e4008edf38/scripts/jq-template.awk"
+        }
+      ]
+    },
+    {
+      "name": "helm",
+      "url": "https://github.com/helm/helm",
+      "commit": "bd719e30bce64ae2b3f8fc72d54de7274cf942a9",
+      "expected": []
+    },
+    {
+      "name": "hugo",
+      "url": "https://github.com/gohugoio/hugo",
+      "commit": "2e8494f12b74cc8201807a00e6273aec00972f08",
+      "expected": [
+        {
+          "file": "Dockerfile",
+          "line": 48,
+          "url": "https://github.com/sass/dart-sass/releases/download/${DART_SASS_VERSION}/dart-sass-${DART_SASS_VERSION}-linux-${DART_ARCH}.tar.gz"
+        },
+        {
+          "file": ".github/workflows/test.yml",
+          "line": 115,
+          "url": "https://github.com/sass/dart-sass/releases/download/${env:SASS_VERSION}/dart-sass-${env:SASS_VERSION}-windows-x64.zip"
+        }
+      ]
+    },
+    {
+      "name": "k3s",
+      "url": "https://github.com/k3s-io/k3s",
+      "commit": "ba784a6f589c3daf9d38d226fd3e96b10c4c1834",
+      "expected": [
+        {
+          "file": "scripts/download",
+          "line": 51,
+          "url": "${CHARTS_URL}/${CHART_NAME}/${CHART_FILE}"
+        }
+      ]
+    },
+    {
+      "name": "postgres",
+      "url": "https://github.com/docker-library/postgres",
+      "commit": "5f4fd2610c1a678ef1bc7ec2962e39f32d895387",
+      "expected": [
+        {
+          "file": "apply-templates.sh",
+          "line": 13,
+          "url": "https://github.com/docker-library/bashbrew/raw/9f6a35772ac863a0241f147c820354e4008edf38/scripts/jq-template.awk"
+        }
+      ]
+    },
+    {
+      "name": "trivy",
+      "url": "https://github.com/aquasecurity/trivy",
+      "commit": "ddea349055d66f181bbbd458585745fccf856460",
+      "expected": []
+    }
+  ]
+}
