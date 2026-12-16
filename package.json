@@ -1,0 +1,23 @@
+{
+  "name": "binpin",
+  "version": "0.1.0",
+  "description": "Find unverified binary downloads in Dockerfiles, shell scripts and GitHub Actions workflows.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "binpin": "src/cli.js"
+  },
+  "files": [
+    "src",
+    "package.json",
+    "CHANGELOG.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

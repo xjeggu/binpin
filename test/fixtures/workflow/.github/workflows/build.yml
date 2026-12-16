@@ -1,0 +1,29 @@
+name: build
+on: push
+env:
+  TOOL_VERSION: 3.1.0
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: block download
+        run: |
+          curl -fsSL "https://example.com/tool-${TOOL_VERSION}.tar.gz" -o /tmp/tool.tar.gz
+          tar -xzf /tmp/tool.tar.gz -C /usr/local/bin
+      - name: expression variable
+        run: |
+          wget -O /tmp/app.tgz "https://example.com/${{ env.TOOL_VERSION }}/app.tgz"
+          tar xzf /tmp/app.tgz
+      - name: single line install
+        run: curl -fsSL https://example.com/install.sh | sh
+      - name: verified
+        run: |
+          wget -O tool.tgz https://example.com/tool.tgz
+          echo "hash  tool.tgz" | sha256sum -c -
+          tar xzf tool.tgz
+      - name: ignored
+        # binpin: ignore
+        run: curl -fsSL https://example.com/ignored.sh | bash
+      - name: plain api
+        run: curl -fsSL https://api.example.com/health
