@@ -26,6 +26,7 @@ awk '
 ' "$repo_root/action.yml" > "$tmp/run.sh"
 
 summary_file="$tmp/summary.md"
+sarif_file="$tmp/report.sarif"
 output_file="$tmp/output.txt"
 : > "$summary_file"
 
@@ -37,6 +38,7 @@ set +e
   BINPIN_PATHS="Dockerfile" \
   BINPIN_IGNORE="" \
   BINPIN_MODE="check" \
+  BINPIN_SARIF_FILE="$sarif_file" \
   bash "$tmp/run.sh"
 ) > "$output_file" 2>&1
 status=$?
@@ -65,6 +67,19 @@ if ! grep -Fq '| `Dockerfile` | 2 | binary | `https://example.com/tool` |' "$sum
   echo "FAIL: missing summary table row"
   fail=1
 fi
+if ! node -e '
+  const fs = require("node:fs");
+  const sarif = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const run = sarif.runs && sarif.runs[0];
+  if (sarif.version !== "2.1.0") process.exit(1);
+  if (!run || run.tool.driver.name !== "binpin") process.exit(1);
+  if (!Array.isArray(run.results) || run.results.length !== 1) process.exit(1);
+  const uri = run.results[0].locations[0].physicalLocation.artifactLocation.uri;
+  if (uri !== "Dockerfile") process.exit(1);
+' "$sarif_file"; then
+  echo "FAIL: SARIF file is missing or invalid"
+  fail=1
+fi
 
 # Second run: pin-dry-run with the file ignored shows the mode branch and summary.
 pin_summary="$tmp/pin-summary.md"
@@ -78,8 +93,9 @@ set +e
   GITHUB_STEP_SUMMARY="$pin_summary" \
   BINPIN_PATHS="." \
   BINPIN_IGNORE="Dockerfile" \
-  BINPIN_MODE="pin-dry-run" \
-  bash "$tmp/run.sh"
+        BINPIN_MODE="pin-dry-run" \
+      BINPIN_SARIF_FILE="" \
+      bash "$tmp/run.sh"
 ) > "$pin_output" 2>&1
 pin_status=$?
 set -e

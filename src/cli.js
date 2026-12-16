@@ -7,17 +7,23 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanPaths } from './scan.js';
 import { pinPaths } from './pin.js';
+import { verifyPaths } from './verify.js';
+import { buildSarif } from './sarif.js';
+import { proxyHint } from './checksum.js';
 
 const HELP_TEXT = `Usage: binpin check [paths...] [options]
        binpin pin [paths...] [--dry-run|--write] [options]
+       binpin verify [paths...] [--json] [options]
 
-Scan Dockerfiles, shell scripts and GitHub Actions workflows for
+Scan Dockerfiles, shell scripts, GitHub Actions workflows, GitLab CI,
+CircleCI, Azure Pipelines, Makefiles, Taskfiles and justfiles for
 downloads that are not verified with a checksum.
 
 Paths default to the current directory. node_modules and .git are skipped.
 
 Options:
-  --json             Print findings as a JSON array
+  --format <format>  Output format for check: text (default), json or sarif
+  --json             Print JSON output (alias for --format json on check)
   --quiet            Print no output, only set the exit code (check)
   --ignore <glob>    Ignore files matching <glob> (repeatable)
   --dry-run          Show a unified diff without changing files (pin, default)
@@ -26,10 +32,32 @@ Options:
   --version          Show the version
 
 Exit codes:
-  0  no findings (check) or pin completed
-  1  findings found (check)
+  0  no findings (check), all pins ok (verify) or pin completed
+  1  findings found (check) or verify mismatch/error
   2  usage error
 `;
+
+/**
+ * @param {unknown[]} reasons
+ * @returns {boolean}
+ */
+function looksLikeNetworkError(reasons) {
+  return reasons.some((reason) =>
+    /fetch failed|network|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|socket hang up|getaddrinfo/i.test(
+      String(reason || ''),
+    ),
+  );
+}
+
+/**
+ * @param {object[]} results
+ */
+function maybePrintProxyHint(results) {
+  const reasons = results.map((result) => result.reason || result.error || '');
+  if (!looksLikeNetworkError(reasons)) return;
+  const hint = proxyHint(process.env);
+  if (hint) process.stderr.write(`binpin: ${hint}\n`);
+}
 
 /**
  * @returns {string}
@@ -52,6 +80,7 @@ function parseArgs(argv) {
     help: false,
     version: false,
     json: false,
+    format: null,
     quiet: false,
     dryRun: false,
     write: false,
@@ -78,6 +107,24 @@ function parseArgs(argv) {
     }
     if (!endOfOptions && arg === '--json') {
       options.json = true;
+      continue;
+    }
+    if (!endOfOptions && (arg === '--format' || arg.startsWith('--format='))) {
+      let value;
+      if (arg === '--format') {
+        value = argv[++i];
+        if (value === undefined) {
+          options.error = 'missing value for --format';
+          return options;
+        }
+      } else {
+        value = arg.slice('--format='.length);
+      }
+      if (!['text', 'json', 'sarif'].includes(value)) {
+        options.error = `unknown format: ${value}`;
+        return options;
+      }
+      options.format = value;
       continue;
     }
     if (!endOfOptions && arg === '--quiet') {
@@ -127,11 +174,15 @@ function parseArgs(argv) {
     options.error = 'missing command';
     return options;
   }
-  if (options.command !== 'check' && options.command !== 'pin') {
+  if (options.command !== 'check' && options.command !== 'pin' && options.command !== 'verify') {
     options.error = `unknown command: ${options.command}`;
     return options;
   }
-  if (options.command === 'check' && (options.dryRun || options.write)) {
+  if (options.command !== 'check' && options.format) {
+    options.error = '--format is only valid for check';
+    return options;
+  }
+  if (options.command !== 'pin' && (options.dryRun || options.write)) {
     options.error = '--dry-run and --write are only valid for pin';
     return options;
   }
@@ -175,9 +226,13 @@ export async function run(argv) {
       return 2;
     }
 
+    const format = options.format || (options.json ? 'json' : 'text');
     if (!options.quiet) {
-      if (options.json) {
+      if (format === 'json') {
         process.stdout.write(`${JSON.stringify(findings, null, 2)}\n`);
+      } else if (format === 'sarif') {
+        const sarif = buildSarif(findings, { version: readVersion(), cwd: process.cwd() });
+        process.stdout.write(`${JSON.stringify(sarif, null, 2)}\n`);
       } else {
         for (const finding of findings) {
           process.stdout.write(`${finding.file}:${finding.line} ${finding.kind} ${finding.url}\n`);
@@ -185,6 +240,40 @@ export async function run(argv) {
       }
     }
     return findings.length > 0 ? 1 : 0;
+  }
+
+  if (options.command === 'verify') {
+    let outcome;
+    try {
+      outcome = await verifyPaths(options.paths.length ? options.paths : ['.'], {
+        cwd: process.cwd(),
+        ignore: options.ignore,
+      });
+    } catch (error) {
+      process.stderr.write(`binpin: ${error.message}\n`);
+      return 2;
+    }
+
+    if (options.json) {
+      process.stdout.write(`${JSON.stringify(outcome.results, null, 2)}\n`);
+    } else {
+      for (const result of outcome.results) {
+        const suffix = result.arch ? ` [${result.arch}]` : '';
+        if (result.status === 'ok') {
+          process.stdout.write(`${result.file}:${result.line} ok ${result.url}${suffix}\n`);
+        } else if (result.status === 'mismatch') {
+          process.stdout.write(
+            `${result.file}:${result.line} mismatch ${result.url}${suffix} expected=${result.expected} actual=${result.actual}\n`,
+          );
+        } else {
+          process.stdout.write(
+            `${result.file}:${result.line} error ${result.url}${suffix} ${result.error || 'unknown error'}\n`,
+          );
+        }
+      }
+    }
+    maybePrintProxyHint(outcome.results);
+    return outcome.results.every((result) => result.status === 'ok') ? 0 : 1;
   }
 
   let outcome;
@@ -199,6 +288,7 @@ export async function run(argv) {
     return 2;
   }
 
+  maybePrintProxyHint(outcome.results);
   if (options.json) {
     process.stdout.write(`${JSON.stringify(outcome.results, null, 2)}\n`);
     for (const result of outcome.results) {

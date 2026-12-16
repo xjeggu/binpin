@@ -13,6 +13,10 @@ inputs:
     description: '"check" reports findings and fails; "pin-dry-run" prints the rewrite diff without changing files.'
     required: false
     default: 'check'
+  sarif-file:
+    description: Optional path to write SARIF 2.1.0 results for GitHub code scanning (check mode).
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -38,6 +42,7 @@ runs:
         BINPIN_PATHS: ${{ inputs.paths }}
         BINPIN_IGNORE: ${{ inputs.ignore }}
         BINPIN_MODE: ${{ inputs.mode }}
+        BINPIN_SARIF_FILE: ${{ inputs.sarif-file }}
       run: |
         # binpin-action-start
         set -euo pipefail
@@ -91,6 +96,18 @@ runs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit 0
+        fi
+
+        sarif_target="${BINPIN_SARIF_FILE:-}"
+        if [ -n "$sarif_target" ]; then
+          mkdir -p "$(dirname "$sarif_target")"
+          set +e
+          node "$GITHUB_ACTION_PATH/src/cli.js" check "${args[@]}" --format sarif > "$sarif_target"
+          sarif_code=$?
+          set -e
+          if [ "$sarif_code" -eq 2 ]; then
+            exit 2
+          fi
         fi
 
         json_file="$(mktemp)"

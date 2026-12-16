@@ -1,0 +1,16 @@
+stages:
+  - build
+variables:
+  TOOL_VERSION: 1.2.3
+before_script:
+  - echo setup
+build:
+  script:
+    - curl -fsSL "https://example.com/tool-${TOOL_VERSION}.tar.gz" -o /tmp/tool.tgz
+    - tar -xzf /tmp/tool.tgz -C /usr/local/bin
+    - |
+      curl -fsSL https://example.com/install.sh | sh
+    - curl -fsSL https://example.com/verified.tgz -o /tmp/verified.tgz
+    - echo "abc  /tmp/verified.tgz" | sha256sum -c -
+after_script:
+  - echo done

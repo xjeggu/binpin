@@ -1,0 +1,11 @@
+trigger:
+  - main
+variables:
+  version: 1.4.0
+steps:
+  - script: curl -fsSL https://example.com/azure-$(version).tar.gz -o /tmp/azure.tgz && tar xzf /tmp/azure.tgz
+    displayName: inline download
+  - bash: |
+      curl -fsSL https://example.com/azure-setup.sh | bash
+      curl -fsSL https://example.com/verified.tgz -o /tmp/v.tgz
+      echo "abc  /tmp/v.tgz" | sha256sum -c -

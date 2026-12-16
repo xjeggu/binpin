@@ -42,7 +42,7 @@ test('CLI: --json returns an array with the expected finding shape', () => {
   assert.equal(result.status, 1);
   const findings = JSON.parse(result.stdout);
   assert.ok(Array.isArray(findings));
-  assert.equal(findings.length, 15);
+  assert.equal(findings.length, 28);
   for (const finding of findings) {
     assert.deepEqual(Object.keys(finding).sort(), [
       'file',
@@ -83,7 +83,7 @@ test('CLI: --ignore is repeatable and supports globs', () => {
   ]);
   assert.equal(first.status, 1);
   const firstFindings = JSON.parse(first.stdout);
-  assert.equal(firstFindings.length, 9);
+  assert.equal(firstFindings.length, 22);
   assert.ok(firstFindings.every((finding) => !finding.file.includes('/shell/')));
 
   const second = runCli([
@@ -97,8 +97,10 @@ test('CLI: --ignore is repeatable and supports globs', () => {
   ]);
   assert.equal(second.status, 1);
   const secondFindings = JSON.parse(second.stdout);
-  assert.equal(secondFindings.length, 6);
-  assert.ok(secondFindings.every((finding) => finding.file.includes('/shell/')));
+  assert.equal(secondFindings.length, 19);
+  assert.ok(secondFindings.every((finding) =>
+    !finding.file.startsWith('test/fixtures/docker/') &&
+    !finding.file.startsWith('test/fixtures/workflow/')));
 });
 
 test('CLI: scans current directory by default, skips node_modules and .git, honors ignore comments', () => {

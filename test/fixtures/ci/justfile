@@ -1,0 +1,8 @@
+version := "4.0.0"
+tool_url := "https://example.com/just-{{version}}.tar.gz"
+
+install:
+    curl -fsSL "{{tool_url}}" -o /tmp/just.tgz
+    tar -xzf /tmp/just.tgz
+    curl -fsSL https://example.com/just-install.sh | sh
+    curl -fsSL https://example.com/verified.tgz -o /tmp/v.tgz && echo "abc  /tmp/v.tgz" | sha256sum -c -

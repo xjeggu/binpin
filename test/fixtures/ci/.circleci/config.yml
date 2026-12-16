@@ -1,0 +1,14 @@
+version: 2.1
+jobs:
+  build:
+    docker:
+      - image: cimg/base:stable
+    steps:
+      - checkout
+      - run:
+          name: install
+          command: |
+            curl -fsSL https://example.com/circle.tgz -o /tmp/circle.tgz
+            tar xzf /tmp/circle.tgz
+      - run: curl -fsSL https://example.com/circle.bin | sh
+      - run: { command: "curl -fsSL https://example.com/verified.tgz -o /tmp/v.tgz && echo \"abc  /tmp/v.tgz\" | sha256sum -c -" }

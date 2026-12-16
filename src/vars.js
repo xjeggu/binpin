@@ -72,6 +72,29 @@ function expandOnce(input, vars, respectQuotes) {
       continue;
     }
 
+    if (ch === '$' && input[i + 1] === '(') {
+      const close = input.indexOf(')', i + 2);
+      if (close !== -1) {
+        const inner = input.slice(i + 2, close);
+        const simple = /^([A-Za-z_][A-Za-z0-9_]*)$/.exec(inner);
+        if (simple && vars.has(simple[1])) {
+          out += vars.get(simple[1]);
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+
+    if (ch === '{' && input[i + 1] === '{') {
+      const rest = input.slice(i);
+      const m = /^\{\{\s*\.?([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/.exec(rest);
+      if (m && vars.has(m[1])) {
+        out += vars.get(m[1]);
+        i += m[0].length;
+        continue;
+      }
+    }
+
     if (ch === '$' && input[i + 1] === '{') {
       const end = input.indexOf('}', i + 2);
       if (end !== -1) {

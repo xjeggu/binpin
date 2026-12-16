@@ -1,0 +1,13 @@
+version: '3'
+vars:
+  VERSION: 3.2.1
+tasks:
+  install:
+    cmds:
+      - curl -fsSL "https://example.com/task-{{.VERSION}}.tgz" -o /tmp/task.tgz
+      - tar xzf /tmp/task.tgz
+      - cmd: curl -fsSL https://example.com/task-install.sh | sh
+      - |
+        curl -fsSL https://example.com/task-block.bin -o /tmp/task-block.bin
+        chmod +x /tmp/task-block.bin
+      - curl -fsSL https://example.com/verified.tgz -o /tmp/v.tgz && echo "abc  /tmp/v.tgz" | sha256sum -c -

@@ -7,6 +7,12 @@ import {
   analyzeDockerfileDetailed,
   analyzeShellFileDetailed,
   analyzeWorkflowDetailed,
+  analyzeGitlabCiDetailed,
+  analyzeCircleCiDetailed,
+  analyzeAzurePipelinesDetailed,
+  analyzeMakefileDetailed,
+  analyzeTaskfileDetailed,
+  analyzeJustfileDetailed,
 } from './detect.js';
 
 const SKIP_DIRS = new Set(['node_modules', '.git']);
@@ -100,6 +106,24 @@ export function classifyFile(absPath, content) {
   if (/(^|\/)\.github\/workflows\/[^/]+\.ya?ml$/.test(posix)) {
     return 'workflow';
   }
+  if (/(^|\/)\.gitlab-ci\.ya?ml$/.test(posix) || base === '.gitlab-ci.yml' || base === '.gitlab-ci.yaml') {
+    return 'gitlab';
+  }
+  if (/(^|\/)\.circleci\/config\.ya?ml$/.test(posix)) {
+    return 'circleci';
+  }
+  if (base === 'azure-pipelines.yml' || base === 'azure-pipelines.yaml') {
+    return 'azure';
+  }
+  if (base === 'Makefile' || base === 'makefile' || base === 'GNUmakefile' || base.endsWith('.mk')) {
+    return 'makefile';
+  }
+  if (base === 'Taskfile.yml' || base === 'Taskfile.yaml' || base === 'taskfile.yml' || base === 'taskfile.yaml') {
+    return 'taskfile';
+  }
+  if (base === 'justfile' || base === 'Justfile' || base === '.justfile') {
+    return 'justfile';
+  }
   if (base.endsWith('.sh')) {
     return 'shell';
   }
@@ -133,6 +157,12 @@ function mightHaveKnownName(absPath) {
     return true;
   }
   if (/(^|\/)\.github\/workflows\/[^/]+\.ya?ml$/.test(posix)) return true;
+  if (/(^|\/)\.gitlab-ci\.ya?ml$/.test(posix)) return true;
+  if (/(^|\/)\.circleci\/config\.ya?ml$/.test(posix)) return true;
+  if (base === 'azure-pipelines.yml' || base === 'azure-pipelines.yaml') return true;
+  if (base === 'Makefile' || base === 'makefile' || base === 'GNUmakefile' || base.endsWith('.mk')) return true;
+  if (base === 'Taskfile.yml' || base === 'Taskfile.yaml' || base === 'taskfile.yml' || base === 'taskfile.yaml') return true;
+  if (base === 'justfile' || base === 'Justfile' || base === '.justfile') return true;
   return base.endsWith('.sh');
 }
 
@@ -142,7 +172,7 @@ function mightHaveKnownName(absPath) {
  * @param {{cwd: string, ignore: (relPosix: string) => boolean}} options
  * @returns {{absPath: string, displayPath: string}[]}
  */
-function discoverFiles(roots, options) {
+export function discoverFiles(roots, options) {
   const { cwd, ignore } = options;
   const results = [];
   const seen = new Set();
@@ -248,6 +278,12 @@ export function scanPathsDetailed(paths, options = {}) {
     let fileFindings;
     if (type === 'dockerfile') fileFindings = analyzeDockerfileDetailed(content);
     else if (type === 'workflow') fileFindings = analyzeWorkflowDetailed(content);
+    else if (type === 'gitlab') fileFindings = analyzeGitlabCiDetailed(content);
+    else if (type === 'circleci') fileFindings = analyzeCircleCiDetailed(content);
+    else if (type === 'azure') fileFindings = analyzeAzurePipelinesDetailed(content);
+    else if (type === 'makefile') fileFindings = analyzeMakefileDetailed(content);
+    else if (type === 'taskfile') fileFindings = analyzeTaskfileDetailed(content);
+    else if (type === 'justfile') fileFindings = analyzeJustfileDetailed(content);
     else fileFindings = analyzeShellFileDetailed(content);
 
     for (const finding of fileFindings) {

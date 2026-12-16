@@ -97,7 +97,11 @@ export function unifiedDiff(filePath, oldText, newText, context = 3) {
   oldLineAt[ops.length] = oldCount;
   newLineAt[ops.length] = newCount;
 
-  const out = [`--- a/${filePath}`, `+++ b/${filePath}`];
+  const normalized = String(filePath)
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .replace(/^\/+/, '');
+  const out = [`--- a/${normalized}`, `+++ b/${normalized}`];
   for (const [rangeStart, rangeEnd] of ranges) {
     const slice = ops.slice(rangeStart, rangeEnd + 1);
     let oldLen = 0;

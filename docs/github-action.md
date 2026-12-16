@@ -24,6 +24,7 @@ jobs:
 | `paths` | `.` | Paths to scan, one per line. |
 | `ignore` | (empty) | Glob patterns to ignore, one per line. Globs match paths relative to the workspace root. |
 | `mode` | `check` | `check` reports findings and fails the step when findings exist. `pin-dry-run` prints the rewrite diff and writes it to the summary without changing files. |
+| `sarif-file` | (empty) | Optional path. In `check` mode the action also writes SARIF 2.1.0 results to this file for GitHub code scanning. |
 
 ### Example with inputs
 
@@ -55,6 +56,32 @@ To preview the changes `binpin pin` would make:
 ```
 
 The `pin-dry-run` mode fetches hashes from release checksum files or from the downloads. It needs network access.
+
+### SARIF upload
+
+Set `sarif-file` in `check` mode, then upload the file with `github/codeql-action/upload-sarif@v3`. The upload step needs `security-events: write` permission and `if: always()` so it runs after the failing check step.
+
+```yaml
+name: binpin
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  binpin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xjeggu/binpin@v0.1.0
+        with:
+          sarif-file: binpin.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: binpin.sarif
+```
+
+The SARIF file uses tool driver `binpin`, the version from `package.json`, information URI `https://github.com/xjeggu/binpin`, relative file URIs and start lines. Rules: `unverified-binary`, `unverified-archive`, `unverified-package`, `stale-pin` (level `warning`) and `pipe-to-shell` (level `error`).
 
 ## Summary
 

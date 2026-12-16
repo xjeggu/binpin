@@ -1,7 +1,25 @@
 {
   "name": "binpin",
   "version": "0.1.0",
-  "description": "Find unverified binary downloads in Dockerfiles, shell scripts and GitHub Actions workflows.",
+  "description": "Find unverified binary downloads in Dockerfiles, shell scripts, CI pipelines and build files, and pin them with sha256 checksums.",
+  "keywords": [
+    "dockerfile",
+    "checksum",
+    "sha256",
+    "supply-chain",
+    "ci",
+    "security",
+    "github-actions"
+  ],
+  "homepage": "https://github.com/xjeggu/binpin#readme",
+  "bugs": {
+    "url": "https://github.com/xjeggu/binpin/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xjeggu/binpin.git"
+  },
+  "author": "nikiz8485",
   "type": "module",
   "license": "MIT",
   "bin": {
